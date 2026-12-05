@@ -19,6 +19,8 @@ import {
   roomCompensationView,
   cardCompensationEnabled,
   ensureHaEntitiesPicker,
+  ensureHaSelector,
+  ROOM_TEMP_SENSOR_SELECTOR,
   parseRoomSensorList,
   fetchRecorderHistory,
   buildClimateHistorySeries,
@@ -34,7 +36,7 @@ import {
   clampChartHeight,
   measureHistoryChartHost,
   unbindHistoryChartResize,
-} from "./ha-thermo-common.js?v=0.4.15";
+} from "./ha-thermo-common.js?v=0.4.16";
 
 class HaThermoCard extends HTMLElement {
   constructor() {
@@ -617,7 +619,7 @@ class HaThermoCard extends HTMLElement {
 class HaThermoCardEditor extends HTMLElement {
   constructor() {
     super();
-    this.attachShadow({ mode: "open" });
+    this._root = null;
     this._config = {};
     this._zones = [];
     this._profiles = [];
@@ -630,32 +632,60 @@ class HaThermoCardEditor extends HTMLElement {
     this._syncingCompensation = false;
   }
 
+  connectedCallback() {
+    if (!this._root) {
+      this._root = document.createElement("div");
+      this._root.className = "htc-editor-root";
+    }
+    if (this._root.parentNode !== this) {
+      this.appendChild(this._root);
+    }
+  }
+
   set hass(h) {
     this._hass = h;
     if (!this._loaded) {
       this._loaded = true;
-      this._loadIntegration();
+      void this._loadIntegration();
+      void ensureHaSelector().then(() => {
+        void this._ensureSensorPicker();
+        this._syncFormFields();
+      });
+    } else if (this._sensorPicker) {
+      this._sensorPicker.hass = h;
     }
   }
 
+  _dom() {
+    if (!this._root) {
+      this._root = document.createElement("div");
+      this._root.className = "htc-editor-root";
+    }
+    if (this.isConnected && this._root.parentNode !== this) {
+      this.appendChild(this._root);
+    }
+    return this._root;
+  }
+
   setConfig(config) {
-    this._config = migrateCardConfig(
-      {
-        title: "Termostato",
-        show_graph: true,
-        show_graph_current: true,
-        show_graph_target: true,
-        show_slider: true,
-        show_status: true,
-        ...config,
-      },
-      { zones: this._zones },
-    );
+    const base = {
+      title: "Termostato",
+      show_graph: true,
+      show_graph_current: true,
+      show_graph_target: true,
+      show_slider: true,
+      show_status: true,
+      ...config,
+    };
+    if (base.room_sensors != null && !Array.isArray(base.room_sensors)) {
+      base.room_sensors = parseRoomSensorList(base.room_sensors);
+    }
+    this._config = migrateCardConfig(base, { zones: this._zones });
     this._render();
   }
 
   _editorClimate() {
-    const sel = this.shadowRoot?.querySelector('[data-f="climate_entity"]');
+    const sel = this._dom()?.querySelector('[data-f="climate_entity"]');
     const picked = String(sel?.value || "").trim();
     if (picked.startsWith("climate.")) return picked;
     return cardClimateFilter(this._config);
@@ -690,14 +720,15 @@ class HaThermoCardEditor extends HTMLElement {
   }
 
   _weeklyStatus(text, err = false) {
-    const el = this.shadowRoot?.querySelector("#weekly-status");
+    const el = this._dom()?.querySelector("#weekly-status");
     if (!el) return;
     el.textContent = text || "";
     el.classList.toggle("error", err);
   }
 
   _renderShell() {
-    this.shadowRoot.innerHTML = `<style>
+    this._dom().innerHTML = `<style>
+      .htc-editor-root{display:block}
       .form{display:grid;gap:10px;padding:4px 0;font-size:0.9rem}
       label{display:grid;gap:4px}
       input,select,textarea{padding:6px;border-radius:6px;border:1px solid var(--divider-color);font:inherit}
@@ -720,8 +751,9 @@ class HaThermoCardEditor extends HTMLElement {
       <div class="section">Compensazione temperatura stanza</div>
       <p class="hint">Salvata nell'integrazione per il termostato selezionato. Disattivandola, il climate riceve di nuovo solo l'obiettivo (profilo o manuale).</p>
       <label class="row"><input type="checkbox" data-f="room_compensation_enabled"> Attiva compensazione temperatura stanza</label>
+      <label id="comp-sensors-label">Sensori temperatura stanza</label>
       <div id="comp-sensors-host"></div>
-      <p class="hint" id="comp-sensors-fallback" hidden>Apri la dashboard, attendi il caricamento completo e riapri l'editor per il selettore sensori.</p>
+      <p class="hint" id="comp-sensors-fallback" hidden>Caricamento selettore entità… riapri l'editor tra qualche secondo se non compare.</p>
       <label>Correzione massima (°C)<input type="number" data-f="room_compensation_max" min="0" max="10" step="0.5" value="2"></label>
       <label>Finestra media mobile (minuti)<input type="number" data-f="room_compensation_window" min="5" max="180" step="5" value="20"></label>
       <label>Aggiornamento setpoint (minuti)<input type="number" data-f="room_compensation_interval" min="1" max="60" step="1" value="5"></label>
@@ -731,12 +763,15 @@ class HaThermoCardEditor extends HTMLElement {
       <p class="hint" id="weekly-status"></p>
       <div class="weekly-grid" id="weekly-host"></div>
     </div>`;
-    this._weeklyHost = this.shadowRoot.querySelector("#weekly-host");
-    this.shadowRoot.querySelectorAll("[data-f]").forEach((el) => {
+    this._weeklyHost = this._dom().querySelector("#weekly-host");
+    this._dom().querySelectorAll("[data-f]").forEach((el) => {
       const key = el.dataset.f;
-      el.addEventListener("change", () => this._emitConfig());
       if (key === "room_compensation_enabled" || key?.startsWith("room_compensation")) {
-        el.addEventListener("change", () => this._syncCompensation());
+        el.addEventListener("change", () => {
+          void this._syncCompensation().then(() => this._emitConfig());
+        });
+      } else {
+        el.addEventListener("change", () => this._emitConfig());
       }
     });
     this._shellReady = true;
@@ -744,35 +779,52 @@ class HaThermoCardEditor extends HTMLElement {
   }
 
   async _ensureSensorPicker() {
-    if (!this._hass || !this.shadowRoot) return;
-    const host = this.shadowRoot.querySelector("#comp-sensors-host");
-    const fallback = this.shadowRoot.querySelector("#comp-sensors-fallback");
+    if (!this._hass || !this._dom()) return;
+    const host = this._dom().querySelector("#comp-sensors-host");
+    const fallback = this._dom().querySelector("#comp-sensors-fallback");
     if (!host) return;
-    const ok = await ensureHaEntitiesPicker();
-    if (!ok) {
+    const hasSelector = await ensureHaSelector();
+    const hasLegacyPicker = hasSelector ? false : await ensureHaEntitiesPicker();
+    if (!hasSelector && !hasLegacyPicker) {
       if (fallback) fallback.hidden = false;
       return;
     }
     if (fallback) fallback.hidden = true;
     if (!this._sensorPicker) {
-      this._sensorPicker = document.createElement("ha-entities-picker");
-      this._sensorPicker.allowCustomEntity = false;
-      host.appendChild(this._sensorPicker);
-      this._sensorPicker.addEventListener("value-changed", (ev) => {
-        if (this._syncingCompensation) return;
-        const val = ev.detail?.value || [];
-        this._config = { ...this._config, room_sensors: val };
-        this._emitConfig();
-        void this._syncCompensation();
-      });
+      if (customElements.get("ha-selector")) {
+        this._sensorPicker = document.createElement("ha-selector");
+        this._sensorPicker.selector = ROOM_TEMP_SENSOR_SELECTOR;
+        host.appendChild(this._sensorPicker);
+        this._sensorPicker.addEventListener("value-changed", (ev) => {
+          if (ev.target !== this._sensorPicker || this._syncingCompensation) return;
+          const val = parseRoomSensorList(ev.detail?.value ?? []);
+          this._config = { ...this._config, room_sensors: val };
+          this._syncingCompensation = true;
+          this._sensorPicker.value = val;
+          this._syncingCompensation = false;
+          void this._syncCompensation().then(() => this._emitConfig());
+        });
+      } else {
+        this._sensorPicker = document.createElement("ha-entities-picker");
+        this._sensorPicker.allowCustomEntity = false;
+        host.appendChild(this._sensorPicker);
+        this._sensorPicker.addEventListener("value-changed", (ev) => {
+          if (this._syncingCompensation) return;
+          const val = ev.detail?.value || [];
+          this._config = { ...this._config, room_sensors: val };
+          void this._syncCompensation().then(() => this._emitConfig());
+        });
+        this._sensorPicker.includeDomains = ["sensor"];
+        if ("includeDeviceClasses" in this._sensorPicker) {
+          this._sensorPicker.includeDeviceClasses = ["temperature"];
+        }
+        this._sensorPicker.entityFilter = (entityId) => {
+          const st = this._hass?.states?.[entityId];
+          return st?.attributes?.device_class === "temperature";
+        };
+      }
     }
     this._sensorPicker.hass = this._hass;
-    this._sensorPicker.includeDomains = ["sensor"];
-    this._sensorPicker.entityFilter = (entityId) => {
-      const st = this._hass?.states?.[entityId];
-      if (!st) return false;
-      return st.attributes?.device_class === "temperature";
-    };
     this._compUiReady = true;
     this._applySensorPickerValue();
   }
@@ -788,7 +840,7 @@ class HaThermoCardEditor extends HTMLElement {
 
   _syncFormFields() {
     const c = this._config;
-    const g = (k) => this.shadowRoot.querySelector(`[data-f="${k}"]`);
+    const g = (k) => this._dom().querySelector(`[data-f="${k}"]`);
     if (g("title")) g("title").value = c.title || "";
     const climateSel = g("climate_entity");
     if (climateSel && this._hass) {
@@ -812,7 +864,7 @@ class HaThermoCardEditor extends HTMLElement {
   }
 
   _compStatus(text, err = false) {
-    const el = this.shadowRoot?.querySelector("#comp-status");
+    const el = this._dom()?.querySelector("#comp-status");
     if (!el) return;
     el.textContent = text || "";
     el.classList.toggle("error", err);
@@ -866,11 +918,11 @@ class HaThermoCardEditor extends HTMLElement {
   }
 
   _readCompensationFields() {
-    const g = (k) => this.shadowRoot.querySelector(`[data-f="${k}"]`);
-    const sensors =
-      this._sensorPicker?.value != null
-        ? parseRoomSensorList(this._sensorPicker.value)
-        : parseRoomSensorList(this._config.room_sensors);
+    const g = (k) => this._dom().querySelector(`[data-f="${k}"]`);
+    let sensors = parseRoomSensorList(this._config.room_sensors);
+    if (!sensors.length && this._sensorPicker?.value != null) {
+      sensors = parseRoomSensorList(this._sensorPicker.value);
+    }
     return {
       room_compensation_enabled: g("room_compensation_enabled")?.checked === true,
       room_sensors: sensors,
@@ -921,7 +973,7 @@ class HaThermoCardEditor extends HTMLElement {
   }
 
   _emitConfig() {
-    const g = (k) => this.shadowRoot.querySelector(`[data-f="${k}"]`);
+    const g = (k) => this._dom().querySelector(`[data-f="${k}"]`);
     const prevClimate = cardClimateFilter(this._config);
     const compFields = this._readCompensationFields();
     const config = migrateCardConfig(
@@ -966,6 +1018,10 @@ class HaThermoCardEditor extends HTMLElement {
       this._weeklyStatus(e?.message || String(e), true);
     }
   }
+}
+
+if (typeof window !== "undefined" && window.loadCardHelpers) {
+  void ensureHaSelector().catch(() => {});
 }
 
 if (!customElements.get("ha-thermo-card")) customElements.define("ha-thermo-card", HaThermoCard);

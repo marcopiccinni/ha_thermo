@@ -26,11 +26,76 @@ template:
         unit_of_measurement: "°C"
         device_class: temperature
         state: "{{ states('input_number.demo_temp_studio') | float(21) }}"
+      - name: Temperatura Cucina Demo
+        unique_id: ha_thermo_demo_cucina
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.demo_temp_cucina') | float(22) }}"
+      - name: Temperatura Bagno Demo
+        unique_id: ha_thermo_demo_bagno
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.demo_temp_bagno') | float(20) }}"
+      - name: Temperatura Corridoio Demo
+        unique_id: ha_thermo_demo_corridoio
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.demo_temp_corridoio') | float(19.5) }}"
+      - name: Temperatura Garage Demo
+        unique_id: ha_thermo_demo_garage
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.demo_temp_garage') | float(12) }}"
       - name: Sensore Climate Demo
         unique_id: ha_thermo_demo_climate_probe
         unit_of_measurement: "°C"
         device_class: temperature
         state: "{{ states('input_number.demo_climate_current') | float(21) }}"
+      - name: Umidità Sala Demo
+        unique_id: ha_thermo_demo_hum_sala
+        unit_of_measurement: "%"
+        device_class: humidity
+        state: "45"
+      - name: Umidità Camera Demo
+        unique_id: ha_thermo_demo_hum_camera
+        unit_of_measurement: "%"
+        device_class: humidity
+        state: "50"
+      - name: Consumo Boiler Demo
+        unique_id: ha_thermo_demo_power_boiler
+        unit_of_measurement: W
+        device_class: power
+        state: "1200"
+      - name: Consumo Pompa Demo
+        unique_id: ha_thermo_demo_power_pump
+        unit_of_measurement: W
+        device_class: power
+        state: "85"
+      - name: Livello Serbatoio Demo
+        unique_id: ha_thermo_demo_tank
+        unit_of_measurement: "%"
+        state: "72"
+      - name: Pressione Impianto Demo
+        unique_id: ha_thermo_demo_pressure
+        unit_of_measurement: bar
+        device_class: pressure
+        state: "1.2"
+      - name: Luminosità Finestra Demo
+        unique_id: ha_thermo_demo_lux
+        unit_of_measurement: lx
+        device_class: illuminance
+        state: "320"
+      - name: CO2 Studio Demo
+        unique_id: ha_thermo_demo_co2
+        unit_of_measurement: ppm
+        state: "650"
+      - name: Stato Finestra Demo
+        unique_id: ha_thermo_demo_window
+        state: "chiusa"
+      - name: Contatore Ore Demo
+        unique_id: ha_thermo_demo_hours
+        unit_of_measurement: h
+        state: "1200"
 
 input_boolean:
   demo_heater:
@@ -72,6 +137,34 @@ input_number:
     step: 0.5
     mode: box
     initial: 21
+  demo_temp_cucina:
+    name: Demo temp cucina
+    min: 5
+    max: 35
+    step: 0.5
+    mode: box
+    initial: 22
+  demo_temp_bagno:
+    name: Demo temp bagno
+    min: 5
+    max: 35
+    step: 0.5
+    mode: box
+    initial: 20
+  demo_temp_corridoio:
+    name: Demo temp corridoio
+    min: 5
+    max: 35
+    step: 0.5
+    mode: box
+    initial: 19.5
+  demo_temp_garage:
+    name: Demo temp garage
+    min: 5
+    max: 35
+    step: 0.5
+    mode: box
+    initial: 12
 
 climate:
   - platform: generic_thermostat
@@ -85,14 +178,4 @@ climate:
     cold_tolerance: 0.3
     hot_tolerance: 0.3
 
-lovelace:
-  dashboards:
-    ha-thermo-e2e:
-      mode: yaml
-      title: HA Thermo E2E
-      filename: ui-lovelace.yaml
-  resources:
-    - url: /ha_thermo/ha-thermo-common.js?v=0.4.15
-      type: module
-    - url: /ha_thermo/ha-thermo-card.js?v=0.4.15
-      type: module
+# Lovelace in modalità storage (default dopo onboarding), risorse card da integrazione.

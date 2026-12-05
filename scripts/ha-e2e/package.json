@@ -7,6 +7,6 @@
   },
   "scripts": {
     "e2e:ws": "node e2e_ws_compensation.mjs",
-    "e2e:ui": "node e2e_compensation.mjs"
+    "e2e:ui": "node e2e_ui_storage.mjs"
   }
 }

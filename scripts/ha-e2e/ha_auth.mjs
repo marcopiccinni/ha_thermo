@@ -20,6 +20,44 @@ export function saveRefreshToken(refresh) {
   if (refresh) writeFileSync(TOKEN_FILE, `${refresh}\n`, { mode: 0o600 });
 }
 
+/** Istituto già onboardato (API /onboarding assente o completata). */
+async function loginWithPassword() {
+  const redirectUri = `${HA_URL}/`;
+  const clientId = redirectUri;
+  const start = await fetch(`${HA_URL}/auth/login_flow`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_id: clientId,
+      handler: ["homeassistant", null],
+      redirect_uri: redirectUri,
+    }),
+  }).then((r) => r.json());
+  if (!start?.flow_id) return "";
+  const done = await fetch(`${HA_URL}/auth/login_flow/${start.flow_id}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username: USER,
+      password: PASS,
+      client_id: clientId,
+    }),
+  }).then((r) => r.json());
+  if (done?.type !== "create_entry" || !done.result) return "";
+  const body = new URLSearchParams({
+    grant_type: "authorization_code",
+    code: done.result,
+    client_id: clientId,
+  });
+  const tok = await fetch(`${HA_URL}/auth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+  }).then((r) => r.json());
+  if (tok.refresh_token) saveRefreshToken(tok.refresh_token);
+  return tok.access_token || "";
+}
+
 async function refreshAccessToken(refresh) {
   const body = new URLSearchParams({
     grant_type: "refresh_token",
@@ -65,6 +103,7 @@ export async function bootstrapFreshHa() {
     if (tok.refresh_token) saveRefreshToken(tok.refresh_token);
   } else {
     access = await refreshAccessToken(loadRefreshFromFile());
+    if (!access) access = await loginWithPassword();
   }
   if (!access) {
     throw new Error("Token assente: resetta .storage e rilancia bootstrap_onboarding.sh");
@@ -136,6 +175,8 @@ export async function getAccessToken() {
     const access = await refreshAccessToken(refresh);
     if (access) return access;
   }
+  const viaLogin = await loginWithPassword();
+  if (viaLogin) return viaLogin;
   return bootstrapFreshHa();
 }
 

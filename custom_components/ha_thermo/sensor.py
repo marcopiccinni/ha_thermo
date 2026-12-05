@@ -122,7 +122,9 @@ class ZoneTargetTemperature(_ZoneSensor):
     def extra_state_attributes(self) -> dict:
         bypass = self.manager.bypass_for_zone(self.zone.id)
         next_change = self.manager.next_change_for(self.zone.id)
-        return {
+        comp_cfg = self.manager.room_compensation_config(self.zone.id)
+        comp = self.manager.compensation_display(self.zone.id)
+        attrs = {
             ATTR_ZONE_ID: self.zone.id,
             "climate_entity": self.zone.climate_entity,
             ATTR_PROFILE_ID: self.manager.active_profile_id(self.zone.id),
@@ -132,7 +134,12 @@ class ZoneTargetTemperature(_ZoneSensor):
             ATTR_NEXT_CHANGE: (
                 next_change.isoformat() if next_change else None
             ),
+            "room_compensation_enabled": comp_cfg.enabled,
         }
+        if comp_cfg.enabled:
+            attrs["room_compensation"] = comp_cfg.to_dict()
+            attrs["compensation"] = comp
+        return attrs
 
 
 class ZoneNextChange(_ZoneSensor):

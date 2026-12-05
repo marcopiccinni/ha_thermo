@@ -450,6 +450,13 @@ class ThermoManager:
         """Stato compensazione esposto alla card (obiettivo, media, correzione)."""
         return dict(self._comp_state.get(zone_id) or {})
 
+    def compensation_display(self, zone_id: str) -> dict[str, Any]:
+        """Snapshot compensazione per sensori/card (struttura stabile)."""
+        zone = self.zones.get(zone_id)
+        if zone is None:
+            return {"active": False}
+        return self._compensation_display(zone)
+
     def _compensation_display(self, zone: Zone) -> dict[str, Any]:
         """Snapshot stabile per UI: struttura fissa se compensazione attiva."""
         cfg = self.room_compensation_config(zone.id)

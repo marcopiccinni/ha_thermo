@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.16
+
+- **Fix editor Lovelace (HA 202.6.12)**: niente figli nel costruttore dell'editor (`connectedCallback` aggancia `_root` anche se `setConfig` arriva prima della connessione); l'editor visuale non cade più nel YAML con `setConfig is not a function`.
+- **Picker sensori temperatura**: `ha-selector` con filtro `sensor` + `device_class: temperature` (fallback `ha-entities-picker`); preload tramite `loadCardHelpers` senza attendere `updateComplete` su editor staccati; fix `value-changed` che non azzera più la selezione sul backend.
+- **Fix compensazione dall'editor**: sincronizzazione backend prima di `config-changed` su flag e sensori; migrazione `room_sensors` testuali da card 0.4.14.
+- **Sensori target**: attributi `room_compensation_enabled` / `compensation` sul sensore temperatura target della zona per verifica in Developer Tools.
+- **E2E**: `scripts/ha-e2e/e2e_ui_storage.mjs`, `e2e_picker_ui.mjs`; login flow per istanze già onboardate; ~18 sensori demo in `configuration.yaml`.
+
 ## 0.4.15
 
 - **Fix compensazione non disattivabile**: l'editor non usa più `integrazione OR YAML` per `enabled`; la fonte di verità è il backend. Disattivando dall'editor si salva `enabled: false`, si aggiorna il YAML e si riscrivono subito l'obiettivo puro sul climate (stato compensazione azzerato).

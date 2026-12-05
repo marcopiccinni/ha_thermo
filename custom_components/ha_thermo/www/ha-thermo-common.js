@@ -1,5 +1,5 @@
 export const DOMAIN = "ha_thermo";
-export const INTEGRATION_VERSION = "0.4.15";
+export const INTEGRATION_VERSION = "0.4.16";
 export const EVENT_TYPES = [
   `${DOMAIN}_profile_changed`,
   `${DOMAIN}_bypass_started`,
@@ -199,32 +199,58 @@ export const cardCompensationEnabled = (zone, cardConfig = {}) =>
     ? zone.room_compensation.enabled === true
     : cardConfig.room_compensation_enabled === true;
 
-/** Carica ha-entities-picker (editor Lovelace / frontend HA). */
-export async function ensureHaEntitiesPicker(timeoutMs = 10000) {
-  if (customElements.get("ha-entities-picker")) return true;
-  const paths = [
-    "/frontend_latest/components/entities/ha-entities-picker.js",
-    "/frontend/esm/components/entities/ha-entities-picker.js",
-  ];
-  for (const path of paths) {
-    try {
-      await import(/* webpackIgnore: true */ path);
-      break;
-    } catch (e) {
-      /* prova percorso successivo */
-    }
+/** Selettore entità temperatura (compatibile con ha-form / HA 202.6+). */
+export const ROOM_TEMP_SENSOR_SELECTOR = {
+  entity: {
+    multiple: true,
+    filter: { domain: "sensor", device_class: "temperature" },
+  },
+};
+
+async function _preloadLovelaceEditor(cardType) {
+  const loadCardHelpers = window.loadCardHelpers;
+  if (typeof loadCardHelpers !== "function") return;
+  const helpers = await loadCardHelpers();
+  const card = await helpers.createCardElement({ type: cardType, entities: [] });
+  const el = card?.constructor?.getConfigElement?.();
+  const editorEl = el?.then ? await el : el;
+  if (editorEl?.parentNode) editorEl.remove();
+}
+
+/**
+ * Carica ha-selector / ha-entities-picker per l'editor card (lazy HA 202.6).
+ * Non attendere updateComplete su editor staccati: blocca il caricamento.
+ */
+export async function ensureHaSelector(timeoutMs = 15000) {
+  if (customElements.get("ha-selector")) return true;
+  try {
+    await _preloadLovelaceEditor("glance");
+    await _preloadLovelaceEditor("entities");
+  } catch (e) {
+    console.warn("[ha_thermo] preload selector:", e);
   }
+  if (customElements.get("ha-selector")) return true;
   try {
     await Promise.race([
-      customElements.whenDefined("ha-entities-picker"),
-      new Promise((_, reject) => {
-        setTimeout(() => reject(new Error("timeout")), timeoutMs);
-      }),
+      customElements.whenDefined("ha-selector"),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), timeoutMs)),
     ]);
-    return customElements.get("ha-entities-picker") != null;
+    return customElements.get("ha-selector") != null;
   } catch (e) {
-    return false;
+    return customElements.get("ha-selector") != null;
   }
+}
+
+/** @deprecated usa ensureHaSelector */
+export async function ensureHaEntitiesPicker(timeoutMs = 15000) {
+  if (customElements.get("ha-entities-picker")) return true;
+  if (await ensureHaSelector(timeoutMs)) return customElements.get("ha-entities-picker") != null;
+  try {
+    await _preloadLovelaceEditor("entities");
+  } catch {
+    /* ignore */
+  }
+  return customElements.get("ha-entities-picker") != null;
 }
 
 export const saveRoomCompensation = async (hass, climateEntity, payload) => {
