@@ -403,6 +403,51 @@ async def ws_clone_profile(
 
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): f"{DOMAIN}/thermostat/compensation/set",
+        vol.Optional(ATTR_ZONE_ID): cv.string,
+        vol.Optional(CONF_CLIMATE_ENTITY): cv.entity_id,
+        vol.Optional("enabled"): bool,
+        vol.Optional("sensors"): vol.All(cv.ensure_list, [cv.entity_id]),
+        vol.Optional("max_correction"): vol.Coerce(float),
+        vol.Optional("window_minutes"): vol.All(vol.Coerce(int), vol.Range(min=5, max=180)),
+        vol.Optional("update_interval_minutes"): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=60)
+        ),
+    }
+)
+@websocket_api.async_response
+async def ws_set_room_compensation(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict,
+) -> None:
+    manager = _manager(hass, connection, msg)
+    if manager is None:
+        return
+    if not msg.get(ATTR_ZONE_ID) and not msg.get(CONF_CLIMATE_ENTITY):
+        connection.send_error(msg["id"], "invalid_input", "thermostat_required")
+        return
+
+    async def _set_comp() -> dict[str, Any]:
+        zone_key = await _weekly_zone_id(manager, msg)
+        payload = {
+            key: msg[key]
+            for key in (
+                "enabled",
+                "sensors",
+                "max_correction",
+                "window_minutes",
+                "update_interval_minutes",
+            )
+            if key in msg
+        }
+        return await manager.async_set_room_compensation(zone_key, payload)
+
+    await _execute(connection, msg, _set_comp)
+
+
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): f"{DOMAIN}/zone/update",
         vol.Required(ATTR_ZONE_ID): cv.string,
         vol.Optional("name"): cv.string,
@@ -493,6 +538,7 @@ async def ws_import_profiles(
 
 COMMANDS = (
     ws_get_config,
+    ws_set_room_compensation,
     ws_set_control_mode,
     ws_start_bypass,
     ws_stop_bypass,

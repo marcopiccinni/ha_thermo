@@ -14,6 +14,10 @@ import {
   zoneIsManual,
   refreshEditorIntegration,
   saveWeeklyDayProfile,
+  saveRoomCompensation,
+  roomCompensationFromConfig,
+  roomCompensationToCardConfig,
+  parseRoomSensorList,
   fetchRecorderHistory,
   buildClimateHistorySeries,
   resolvePhysicalClimateEntity,
@@ -28,7 +32,7 @@ import {
   clampChartHeight,
   measureHistoryChartHost,
   unbindHistoryChartResize,
-} from "./ha-thermo-common.js?v=0.4.13";
+} from "./ha-thermo-common.js?v=0.4.14";
 
 class HaThermoCard extends HTMLElement {
   constructor() {
@@ -399,21 +403,36 @@ class HaThermoCard extends HTMLElement {
     const climateId = this._climatePlotId(zone);
     const ro = zoneClimateReadout(this._hass, zone, climateId);
     const current = ro.current ?? zone?.current_temperature;
-    const target = ro.target ?? zone?.target_temperature;
+    const physical = ro.target ?? zone?.target_temperature;
+    const compOn = zone?.room_compensation?.enabled === true;
+    const comp = zone?.compensation || {};
+    const roomTarget = comp.room_target ?? zone?.room_target ?? physical;
+    const roomAvg = comp.room_temperature;
+    const correction = comp.correction;
+    const sliderTarget = compOn ? roomTarget ?? physical : physical;
     const temps = `
       <div class="temps">
         <div class="temp-chip"><span class="lbl">Attuale</span><span class="val" data-temp="current">${formatTemp(current)}</span></div>
-        <div class="temp-chip"><span class="lbl">Impostata</span><span class="val" data-temp="target">${formatTemp(target)}</span></div>
+        <div class="temp-chip"><span class="lbl">Impostata</span><span class="val" data-temp="target">${formatTemp(physical)}</span></div>
       </div>`;
+    const compBlock =
+      compOn && (roomAvg != null || correction != null || roomTarget != null)
+        ? `<div class="comp meta">
+        <span>Obiettivo stanza: <strong>${formatTemp(roomTarget)}</strong></span>
+        <span>Media stanza: ${formatTemp(roomAvg)}</span>
+        <span>Correzione: ${correction == null || Number.isNaN(Number(correction)) ? "--" : `${Number(correction) > 0 ? "+" : ""}${formatTemp(correction)}`}</span>
+        <span>Inviato al climate: ${formatTemp(comp.physical_setpoint ?? physical)}</span>
+      </div>`
+        : "";
     if (manual && cfg.show_slider !== false) {
-      return `${temps}
+      return `${temps}${compBlock}
         <div class="slider-row">
           <button type="button" data-action="down" ${disabled ? "disabled" : ""}>−</button>
-          <input type="range" min="${zone.min_temp}" max="${zone.max_temp}" step="0.5" value="${target ?? 20}" data-action="slider" ${disabled ? "disabled" : ""}>
+          <input type="range" min="${zone.min_temp}" max="${zone.max_temp}" step="0.5" value="${sliderTarget ?? 20}" data-action="slider" ${disabled ? "disabled" : ""}>
           <button type="button" data-action="up" ${disabled ? "disabled" : ""}>+</button>
         </div>`;
     }
-    return temps;
+    return `${temps}${compBlock}`;
   }
 
   _render() {
@@ -473,6 +492,8 @@ class HaThermoCard extends HTMLElement {
       .temp-readonly .sep,.temp-readonly .setpoint{color:var(--secondary-text-color);font-size:1rem}
       .target{font-size:0.95rem;color:var(--secondary-text-color)}
       .meta{font-size:0.8rem;color:var(--secondary-text-color);margin-top:8px}
+      .comp{display:grid;gap:2px;margin:4px 0 2px;padding:8px;border-radius:8px;background:var(--secondary-background-color,rgba(0,0,0,.03));border:1px dashed var(--divider-color)}
+      .comp span{font-size:0.78rem}
       :host{display:block;height:auto;max-height:100%;box-sizing:border-box}
       .card{display:flex;flex-direction:column;min-height:0;max-height:100%;overflow:hidden;box-sizing:border-box}
       .mini-chart{position:relative;flex:0 0 auto;margin:8px 0 4px;width:100%;min-height:0;max-height:480px;overflow:hidden;box-sizing:border-box}
@@ -628,7 +649,7 @@ class HaThermoCardEditor extends HTMLElement {
     this.shadowRoot.innerHTML = `<style>
       .form{display:grid;gap:10px;padding:4px 0;font-size:0.9rem}
       label{display:grid;gap:4px}
-      input,select{padding:6px;border-radius:6px;border:1px solid var(--divider-color)}
+      input,select,textarea{padding:6px;border-radius:6px;border:1px solid var(--divider-color);font:inherit}
       .section{font-weight:600;margin-top:8px}
       .row{display:flex;align-items:center;gap:8px}
       .weekly-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:6px}
@@ -645,13 +666,26 @@ class HaThermoCardEditor extends HTMLElement {
       <div class="section">Termostato</div>
       <label class="row"><input type="checkbox" data-f="show_slider" checked> Slider in Manuale</label>
       <label class="row"><input type="checkbox" data-f="show_status" checked> Mostra profilo del giorno (solo Automatico)</label>
+      <div class="section">Compensazione temperatura stanza</div>
+      <p class="hint">Parametri salvati nell'integrazione (per termostato). Il setpoint sul climate fisico viene corretto in base alla media dei sensori stanza.</p>
+      <label class="row"><input type="checkbox" data-f="room_compensation_enabled"> Attiva compensazione</label>
+      <label>Sensori stanza (uno per riga o separati da virgola)<textarea data-f="room_sensors" rows="3" placeholder="sensor.temperatura_sala"></textarea></label>
+      <label>Correzione massima (°C)<input type="number" data-f="room_compensation_max" min="0" max="10" step="0.5" value="2"></label>
+      <label>Finestra media mobile (min)<input type="number" data-f="room_compensation_window" min="5" max="180" step="5" value="20"></label>
+      <label>Intervallo aggiornamento (min)<input type="number" data-f="room_compensation_interval" min="1" max="60" step="1" value="5"></label>
+      <p class="hint" id="comp-status"></p>
       <div class="section">Settimana (integrazione)</div>
       <p class="hint">Ogni giorno viene salvato nell'integrazione al cambio. Gestione curve: Impostazioni → HA Thermo → Profili.</p>
       <p class="hint" id="weekly-status"></p>
       <div class="weekly-grid" id="weekly-host"></div>
     </div>`;
     this._weeklyHost = this.shadowRoot.querySelector("#weekly-host");
-    this.shadowRoot.querySelectorAll("[data-f]").forEach((el) => el.addEventListener("change", () => this._emitConfig()));
+    this.shadowRoot.querySelectorAll("[data-f]").forEach((el) => {
+      el.addEventListener("change", () => this._emitConfig());
+      if (el.dataset.f?.startsWith("room_compensation") || el.dataset.f === "room_sensors") {
+        el.addEventListener("change", () => this._syncCompensation());
+      }
+    });
     this._shellReady = true;
   }
 
@@ -671,6 +705,23 @@ class HaThermoCardEditor extends HTMLElement {
     if (g("show_graph_target")) g("show_graph_target").checked = c.show_graph_target !== false;
     if (g("show_slider")) g("show_slider").checked = c.show_slider !== false;
     if (g("show_status")) g("show_status").checked = c.show_status !== false;
+    const zone = this._zoneRecord();
+    const rc = roomCompensationToCardConfig(zone?.room_compensation || {}, c);
+    if (g("room_compensation_enabled")) g("room_compensation_enabled").checked = rc.room_compensation_enabled === true;
+    if (g("room_sensors")) {
+      const list = parseRoomSensorList(rc.room_sensors);
+      g("room_sensors").value = list.join("\n");
+    }
+    if (g("room_compensation_max")) g("room_compensation_max").value = rc.room_compensation_max ?? 2;
+    if (g("room_compensation_window")) g("room_compensation_window").value = rc.room_compensation_window ?? 20;
+    if (g("room_compensation_interval")) g("room_compensation_interval").value = rc.room_compensation_interval ?? 5;
+  }
+
+  _compStatus(text, err = false) {
+    const el = this.shadowRoot?.querySelector("#comp-status");
+    if (!el) return;
+    el.textContent = text || "";
+    el.classList.toggle("error", err);
   }
 
   async _paintWeekly() {
@@ -719,9 +770,38 @@ class HaThermoCardEditor extends HTMLElement {
     void this._paintWeekly();
   }
 
+  _readCompensationFields() {
+    const g = (k) => this.shadowRoot.querySelector(`[data-f="${k}"]`);
+    return {
+      room_compensation_enabled: g("room_compensation_enabled")?.checked === true,
+      room_sensors: parseRoomSensorList(g("room_sensors")?.value),
+      room_compensation_max: Number(g("room_compensation_max")?.value ?? 2),
+      room_compensation_window: Number(g("room_compensation_window")?.value ?? 20),
+      room_compensation_interval: Number(g("room_compensation_interval")?.value ?? 5),
+    };
+  }
+
+  async _syncCompensation() {
+    if (!this._hass) return;
+    const climate = this._editorClimate();
+    if (!climate?.startsWith("climate.")) return;
+    const cardFields = this._readCompensationFields();
+    const payload = roomCompensationFromConfig(cardFields);
+    this._compStatus("Salvataggio compensazione…");
+    try {
+      const d = await saveRoomCompensation(this._hass, climate, payload);
+      this._zones = d?.zones || this._zones;
+      this._compStatus("✓ Compensazione salvata (integrazione)");
+      this._editorTouch = Date.now();
+    } catch (e) {
+      this._compStatus(e?.message || String(e), true);
+    }
+  }
+
   _emitConfig() {
     const g = (k) => this.shadowRoot.querySelector(`[data-f="${k}"]`);
     const prevClimate = cardClimateFilter(this._config);
+    const compFields = this._readCompensationFields();
     const config = migrateCardConfig(
       {
         ...this._config,
@@ -732,6 +812,7 @@ class HaThermoCardEditor extends HTMLElement {
       show_graph_target: g("show_graph_target")?.checked,
       show_slider: g("show_slider")?.checked,
         show_status: g("show_status")?.checked,
+        ...compFields,
         editor_touch: this._editorTouch || this._config.editor_touch,
       },
       { zones: this._zones },

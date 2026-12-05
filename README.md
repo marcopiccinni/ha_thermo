@@ -59,8 +59,38 @@ show_status: true
 | `show_slider` | `true` | Slider e ± in modalità **Manuale** (in automatico solo lettura). |
 | `show_weekly` | `true` | Abilita icona matita per pianificazione Lun–Dom. |
 | `show_status` | `true` | Mostra profilo attivo. |
+| `room_compensation_enabled` | `false` | Attiva compensazione temperatura stanza (salvata nell’integrazione). |
+| `room_sensors` | `[]` | Sensori `sensor.*` per la media stanza (0..N). |
+| `room_compensation_max` | `2` | Correzione massima in °C (simmetrica). |
+| `room_compensation_window` | `20` | Finestra media mobile in minuti. |
+| `room_compensation_interval` | `5` | Intervallo minimo tra aggiornamenti setpoint in minuti. |
 
 Profili condivisi (curve 24h): **Impostazioni → Dispositivi e servizi → HA Thermo → Configura → Profili condivisi**.
+
+### Compensazione temperatura stanza
+
+Per i termostati fisici in sala corridoio (es. Tuya) che comandano caldaia o raffrescamento confrontando **il proprio** sensore con il setpoint, la temperatura nella stanza che interessa può discostarsi molto. L’offset di calibrazione Tuya spesso non è esposto in Home Assistant: HA Thermo corregge il setpoint inviato al `climate` che **comanda**, non la stanza remota.
+
+**Formula** (valida anche in raffrescamento):
+
+```text
+setpoint_fisico = obiettivo + (T_attuale_climate − media_sensori_stanza)
+```
+
+- **Obiettivo**: profilo orario in **Automatico**, valore slider in **Manuale**.
+- **Sensori stanza**: lista configurabile nell’editor della card; media dei valori validi (`unavailable` / `unknown` ignorati). Se nessun sensore valido → nessuna correzione (solo obiettivo).
+- **Anti-oscillazione**: correzione limitata (default ±2 °C), delta su **media mobile** (default 20 min), aggiornamento al massimo ogni 5 min se il setpoint arrotondato cambia; rispetto di `min_temp` / `max_temp` e `target_temp_step` (o 0,5 °C).
+- **Persistenza**: i parametri sono salvati per termostato nello storage dell’integrazione quando modifichi la sezione *Compensazione* nell’editor Lovelace; il WebSocket `ha_thermo/thermostat/compensation/set` applica la stessa configurazione al backend.
+- **Modalità Manuale + compensazione**: lo slider è l’obiettivo stanza; un cambio sul pannello fisico aggiorna l’obiettivo (`obiettivo = setpoint_fisico − correzione` corrente), senza uscire dal Manuale.
+- **Automatico**: un setpoint esterno passa ancora a **Manuale**; le scritture generate da HA Thermo non contano come override.
+- **Disattivare**: nell’editor card, deseleziona *Attiva compensazione* (oppure svuota i sensori).
+
+**Esempi**
+
+| Stagione | T climate | Media stanza | Obiettivo | Correzione (max 2) | Inviato |
+| --- | --- | --- | --- | --- | --- |
+| Inverno (stanza fredda) | 21 °C | 18 °C | 20 °C | +2 °C | 22 °C |
+| Estate (stanza calda) | 24 °C | 28 °C | 26 °C | −2 °C | 24 °C |
 
 ### Grafico (`ha-thermo-graph-card`)
 
@@ -97,12 +127,13 @@ color_profile: "#4caf50"
 
 ## Logica di controllo
 
-Per ogni termostato il target effettivo viene risolto in questo ordine:
+Per ogni termostato fisico collegato:
 
-1. **Bypass attivo** → temperatura assoluta, offset sul target di profilo o freeze.
-2. **Override manuale** → temperatura impostata a mano sul termostato, con scadenza.
-3. **Profilo attivo** → curva oraria del giorno.
-4. **Controllo disabilitato** → nessuna scrittura, il termostato resta com'è.
+1. **Off** (card o pannello) → `hvac_mode: off`, nessuna scrittura temperatura finché è spento.
+2. **Manuale** → obiettivo da slider/card; con compensazione attiva viene inviato il setpoint corretto al `climate`.
+3. **Automatico** → obiettivo dalla pianificazione settimanale (profilo del giorno/ora); con compensazione attiva stessa correzione sul setpoint fisico.
+4. **Bypass attivo** → temperatura assoluta, offset sul target di profilo o freeze (ha priorità sul profilo).
+5. **Setpoint esterno in Automatico** → passa a **Manuale** conservando il valore (salvo eco delle proprie scritture).
 
 ## Servizi
 

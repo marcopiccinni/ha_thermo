@@ -1,5 +1,5 @@
 export const DOMAIN = "ha_thermo";
-export const INTEGRATION_VERSION = "0.4.13";
+export const INTEGRATION_VERSION = "0.4.14";
 export const EVENT_TYPES = [
   `${DOMAIN}_profile_changed`,
   `${DOMAIN}_bypass_started`,
@@ -148,6 +148,37 @@ export const refreshEditorIntegration = async (hass, config, snapshot = {}) => {
 };
 
 /** Persist one weekday profile (integration storage) and return refreshed config. */
+/** Campi compensazione stanza nell'editor card (YAML + sync integrazione). */
+export const roomCompensationFromConfig = (config = {}) => ({
+  enabled: config.room_compensation_enabled === true,
+  sensors: parseRoomSensorList(config.room_sensors),
+  max_correction:
+    config.room_compensation_max != null ? Number(config.room_compensation_max) : 2,
+  window_minutes:
+    config.room_compensation_window != null ? Number(config.room_compensation_window) : 20,
+  update_interval_minutes:
+    config.room_compensation_interval != null ? Number(config.room_compensation_interval) : 5,
+});
+
+export const roomCompensationToCardConfig = (integration = {}, card = {}) => ({
+  room_compensation_enabled:
+    integration.enabled === true || card.room_compensation_enabled === true,
+  room_sensors: integration.sensors?.length ? integration.sensors : card.room_sensors || [],
+  room_compensation_max: integration.max_correction ?? card.room_compensation_max ?? 2,
+  room_compensation_window: integration.window_minutes ?? card.room_compensation_window ?? 20,
+  room_compensation_interval:
+    integration.update_interval_minutes ?? card.room_compensation_interval ?? 5,
+});
+
+export const saveRoomCompensation = async (hass, climateEntity, payload) => {
+  await callWS(hass, {
+    type: `${DOMAIN}/thermostat/compensation/set`,
+    climate_entity: climateEntity,
+    ...payload,
+  });
+  return await callWS(hass, { type: `${DOMAIN}/get_config` });
+};
+
 export const saveWeeklyDayProfile = async (hass, config, snapshot, climateEntity, day, profileId) => {
   const data = await refreshEditorIntegration(hass, config, snapshot);
   const zone = findZone(data, climateEntity);

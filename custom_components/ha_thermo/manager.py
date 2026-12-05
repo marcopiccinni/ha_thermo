@@ -49,9 +49,19 @@ from .const import (
     VERSION,
     entity_unique_id,
 )
-from .models import Bypass, Profile, Zone, slugify
+from .models import Bypass, Profile, RoomCompensationConfig, Zone, slugify
 from .profile_dedup import apply_profile_merge
 from .profile_migration import migrate_profiles_list
+from .room_compensation import (
+    CompensatedSetpoint,
+    average_room_temperature,
+    compute_compensated_setpoint,
+    moving_average_delta,
+    parse_sensor_temperature,
+    raw_compensation_delta,
+    room_objective_from_external_physical,
+    setpoint_unchanged,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,6 +97,11 @@ class ThermoManager:
         self._unsub_trackers: list[Any] = []
         self._last_sent_setpoint: dict[str, float] = {}
         self._service_context_id = f"{DOMAIN}.{entry.entry_id}"
+        self.room_compensation: dict[str, RoomCompensationConfig] = {}
+        self._room_objectives: dict[str, float] = {}
+        self._comp_delta_samples: dict[str, list[tuple[float, float]]] = {}
+        self._last_comp_apply: dict[str, datetime] = {}
+        self._comp_state: dict[str, dict[str, Any]] = {}
 
     async def async_setup(self) -> None:
         """Initialize the manager."""
@@ -178,6 +193,21 @@ class ThermoManager:
                 _LOGGER.warning("Ignoring invalid zone: %s", item)
         self.zones = zones
 
+        self.room_compensation = {}
+        for zone_id, item in (raw.get("room_compensation") or {}).items():
+            if str(zone_id) in self.zones and isinstance(item, dict):
+                self.room_compensation[str(zone_id)] = RoomCompensationConfig.from_dict(
+                    item
+                )
+        for zone_id in self.zones:
+            self.room_compensation.setdefault(zone_id, RoomCompensationConfig())
+
+        self._room_objectives = {
+            str(zone_id): round(float(temp), 2)
+            for zone_id, temp in (raw.get("room_objectives") or {}).items()
+            if str(zone_id) in self.zones
+        }
+
     def _create_defaults(self) -> dict[str, Profile]:
         """Create default profiles."""
         profiles = {}
@@ -214,6 +244,10 @@ class ThermoManager:
                 self.control_modes.pop(zone_id, None)
                 self.disabled_zones.discard(zone_id)
                 self._paused_hvac.pop(zone_id, None)
+                self.room_compensation.pop(zone_id, None)
+                self._room_objectives.pop(zone_id, None)
+                self._comp_delta_samples.pop(zone_id, None)
+                self._comp_state.pop(zone_id, None)
         for zone_id, zone in current.items():
             if zone_id not in self.zones:
                 self.zones[zone_id] = zone
@@ -221,12 +255,13 @@ class ThermoManager:
                 self.control_modes.setdefault(zone_id, CONTROL_MODE_AUTO)
         for zone_id in self.zones:
             self.control_modes.setdefault(zone_id, CONTROL_MODE_AUTO)
+            self.room_compensation.setdefault(zone_id, RoomCompensationConfig())
         self.zones = current
 
     def _storage_payload(self) -> dict[str, Any]:
         """Build the integration storage document."""
         return {
-            "schema_version": 3,
+            "schema_version": 4,
             "enabled": self.enabled,
             "disabled_zones": sorted(self.disabled_zones),
             "reassert_interval": self.settings["reassert_interval"],
@@ -240,6 +275,11 @@ class ThermoManager:
             "active_profiles": dict(self.active_profiles),
             "control_modes": dict(self.control_modes),
             "paused_hvac_modes": dict(self._paused_hvac),
+            "room_compensation": {
+                zone_id: cfg.to_dict()
+                for zone_id, cfg in self.room_compensation.items()
+            },
+            "room_objectives": dict(self._room_objectives),
         }
 
     def _save(self) -> None:
@@ -297,7 +337,25 @@ class ThermoManager:
         """Apply target to a single zone."""
         if zone.id in self.disabled_zones or self._physical_is_off(zone):
             return
+        comp_cfg = self.room_compensation_config(zone.id)
         if self.is_manual_mode(zone.id):
+            if not comp_cfg.enabled:
+                return
+            objective = self._room_objective(zone, now)
+            if objective is None:
+                return
+            previous = self.effective_targets.get(zone.id)
+            self.effective_targets[zone.id] = objective
+            if previous is None or abs(previous - objective) >= 0.05:
+                self._fire(
+                    EVENT_TARGET_CHANGED,
+                    {
+                        ATTR_ZONE_ID: zone.id,
+                        ATTR_TARGET: objective,
+                        ATTR_SOURCE: "manual",
+                    },
+                )
+            await self._apply_compensated_setpoint(zone, objective, now)
             return
         target, source = self._effective_target(zone, now)
         if target is not None:
@@ -312,20 +370,27 @@ class ThermoManager:
         if target is None or source == "disabled":
             self._desired.pop(zone.id, None)
             return
-        desired = self._desired.get(zone.id)
-        actual = self._climate_target(zone)
-        needs_apply = desired is None or abs(desired - target) >= 0.05
-        reassert = self.settings["reassert_interval"]
-        last_apply = self._last_apply.get(zone.id)
-        if (
-            not needs_apply
-            and reassert > 0
-            and (last_apply is None or now - last_apply >= timedelta(minutes=reassert))
-            and (actual is None or abs(actual - target) > 0.4)
-        ):
-            needs_apply = True
-        if needs_apply:
-            await self._set_temperature(zone, target, now)
+        if comp_cfg.enabled:
+            await self._apply_compensated_setpoint(zone, target, now)
+        else:
+            self._comp_state.pop(zone.id, None)
+            desired = self._desired.get(zone.id)
+            actual = self._climate_target(zone)
+            needs_apply = desired is None or abs(desired - target) >= 0.05
+            reassert = self.settings["reassert_interval"]
+            last_apply = self._last_apply.get(zone.id)
+            if (
+                not needs_apply
+                and reassert > 0
+                and (
+                    last_apply is None
+                    or now - last_apply >= timedelta(minutes=reassert)
+                )
+                and (actual is None or abs(actual - target) > 0.4)
+            ):
+                needs_apply = True
+            if needs_apply:
+                await self._set_temperature(zone, target, now)
         profile = self.profiles.get(self.active_profiles.get(zone.id))
         mode = profile.hvac_mode if profile else None
         if mode and self._applied_mode.get(zone.id) != mode:
@@ -377,6 +442,170 @@ class ThermoManager:
         zone = self.zones.get(zone_id)
         return self._climate_target(zone) if zone else None
 
+    def room_compensation_config(self, zone_id: str) -> RoomCompensationConfig:
+        """Impostazioni compensazione per termostato."""
+        return self.room_compensation.get(zone_id, RoomCompensationConfig())
+
+    def compensation_snapshot(self, zone_id: str) -> dict[str, Any]:
+        """Stato compensazione esposto alla card (obiettivo, media, correzione)."""
+        return dict(self._comp_state.get(zone_id) or {})
+
+    def _climate_current(self, zone: Zone) -> float | None:
+        state = self.hass.states.get(zone.climate_entity)
+        if state is None or state.state in {STATE_UNAVAILABLE, STATE_UNKNOWN, "off"}:
+            return None
+        value = state.attributes.get("current_temperature")
+        if value is None:
+            return self.current_temperature(zone)
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    def _climate_temp_step(self, zone: Zone) -> float:
+        state = self.hass.states.get(zone.climate_entity)
+        if state is None:
+            return 0.5
+        for key in ("target_temp_step", "precision"):
+            raw = state.attributes.get(key)
+            if raw is not None:
+                try:
+                    step = float(raw)
+                    if step > 0:
+                        return step
+                except (TypeError, ValueError):
+                    continue
+        return 0.5
+
+    def _climate_temp_limits(self, zone: Zone) -> tuple[float, float]:
+        state = self.hass.states.get(zone.climate_entity)
+        min_t, max_t = zone.min_temp, zone.max_temp
+        if state is not None:
+            for key, bound in (("min_temp", "min"), ("max_temp", "max")):
+                raw = state.attributes.get(key)
+                if raw is None:
+                    continue
+                try:
+                    val = float(raw)
+                    if bound == "min":
+                        min_t = max(min_t, val)
+                    else:
+                        max_t = min(max_t, val)
+                except (TypeError, ValueError):
+                    continue
+        return min_t, max_t
+
+    def _average_room_sensors(self, zone_id: str) -> float | None:
+        cfg = self.room_compensation_config(zone_id)
+        if not cfg.sensors:
+            return None
+        readings: list[float | None] = []
+        for entity_id in cfg.sensors:
+            state = self.hass.states.get(entity_id)
+            if state is None:
+                readings.append(None)
+            else:
+                readings.append(parse_sensor_temperature(state.state))
+        return average_room_temperature(readings)
+
+    def _record_compensation_sample(
+        self, zone_id: str, now: datetime, raw_delta: float | None
+    ) -> float | None:
+        if raw_delta is None:
+            return None
+        cfg = self.room_compensation_config(zone_id)
+        samples = self._comp_delta_samples.setdefault(zone_id, [])
+        ts = now.timestamp()
+        samples.append((ts, raw_delta))
+        window_s = cfg.window_minutes * 60
+        cutoff = ts - window_s * 2
+        self._comp_delta_samples[zone_id] = [
+            (t, d) for t, d in samples if t >= cutoff
+        ]
+        return moving_average_delta(
+            self._comp_delta_samples[zone_id], ts, cfg.window_minutes
+        )
+
+    def _room_objective(self, zone: Zone, now: datetime) -> float | None:
+        if self.is_manual_mode(zone.id):
+            stored = self._room_objectives.get(zone.id)
+            if stored is not None:
+                return stored
+            physical = self._climate_target(zone)
+            if physical is None:
+                return None
+            comp = self.compensation_snapshot(zone.id)
+            correction = comp.get("correction", 0.0)
+            return room_objective_from_external_physical(physical, correction)
+        target, _source = self._effective_target(zone, now)
+        return target
+
+    def _compute_compensated(
+        self, zone: Zone, room_objective: float, now: datetime
+    ) -> CompensatedSetpoint | None:
+        cfg = self.room_compensation_config(zone.id)
+        device_current = self._climate_current(zone)
+        room_avg = self._average_room_sensors(zone.id)
+        raw = raw_compensation_delta(device_current, room_avg)
+        smoothed = self._record_compensation_sample(zone.id, now, raw)
+        min_t, max_t = self._climate_temp_limits(zone)
+        step = self._climate_temp_step(zone)
+        if room_avg is None or raw is None:
+            smoothed = None
+        return compute_compensated_setpoint(
+            room_objective=room_objective,
+            device_current=device_current,
+            room_average=room_avg,
+            smoothed_delta=smoothed,
+            max_correction=cfg.max_correction,
+            min_temp=min_t,
+            max_temp=max_t,
+            step=step,
+        )
+
+    async def _apply_compensated_setpoint(
+        self,
+        zone: Zone,
+        room_objective: float,
+        now: datetime,
+        *,
+        force: bool = False,
+    ) -> float | None:
+        """Scrive il setpoint fisico compensato; ritorna l'obiettivo stanza."""
+        cfg = self.room_compensation_config(zone.id)
+        if not cfg.enabled:
+            target = zone.clamp(room_objective)
+            await self._set_temperature(zone, target, now)
+            return target
+        result = self._compute_compensated(zone, room_objective, now)
+        if result is None:
+            return None
+        self._comp_state[zone.id] = {
+            "enabled": True,
+            "room_target": result.room_objective,
+            "room_temperature": result.room_average,
+            "device_current": result.device_current,
+            "correction": result.correction,
+            "raw_delta": result.raw_delta,
+            "physical_setpoint": result.rounded_setpoint,
+        }
+        last = self._last_comp_apply.get(zone.id)
+        interval = timedelta(minutes=cfg.update_interval_minutes)
+        step = self._climate_temp_step(zone)
+        unchanged = setpoint_unchanged(
+            result.rounded_setpoint, self._last_sent_setpoint.get(zone.id), step
+        )
+        if (
+            not force
+            and unchanged
+            and last is not None
+            and now - last < interval
+        ):
+            return result.room_objective
+        await self._set_temperature(zone, result.rounded_setpoint, now)
+        self._last_comp_apply[zone.id] = now
+        return result.room_objective
+
     def _physical_is_off(self, zone: Zone) -> bool:
         state = self.hass.states.get(zone.climate_entity)
         if state is None:
@@ -399,6 +628,7 @@ class ThermoManager:
             entities.append(zone.climate_entity)
             if zone.temperature_sensor:
                 entities.append(zone.temperature_sensor)
+            entities.extend(self.room_compensation_config(zone.id).sensors)
         if not entities:
             return
         self._unsub_trackers.append(
@@ -457,6 +687,11 @@ class ThermoManager:
                     zone = z
                     break
         if zone is None:
+            for z in self.zones.values():
+                if entity_id in self.room_compensation_config(z.id).sensors:
+                    zone = z
+                    break
+        if zone is None:
             return
         if new_state is None:
             self._notify()
@@ -464,7 +699,11 @@ class ThermoManager:
         if entity_id == zone.climate_entity:
             self._sync_power_from_physical(zone, old_state, new_state)
         if entity_id != zone.climate_entity:
-            self._notify()
+            if self.room_compensation_config(zone.id).enabled:
+                now = dt_util.now()
+                self.hass.async_create_task(self._apply_zone(zone, now))
+            else:
+                self._notify()
             return
         if new_state.state in {STATE_UNAVAILABLE, STATE_UNKNOWN}:
             self._notify()
@@ -496,11 +735,27 @@ class ThermoManager:
         if self._is_own_setpoint_echo(zone.id, new_temp, new_state):
             self._notify()
             return
+        comp = self.room_compensation_config(zone.id)
         if self.is_manual_mode(zone.id):
+            if comp.enabled:
+                snap = self.compensation_snapshot(zone.id)
+                correction = float(snap.get("correction", 0.0))
+                self._room_objectives[zone.id] = room_objective_from_external_physical(
+                    new_temp, correction
+                )
+                self.effective_targets[zone.id] = self._room_objectives[zone.id]
+                self._save()
             self._notify()
             return
         self.control_modes[zone.id] = CONTROL_MODE_MANUAL
         self._last_sent_setpoint.pop(zone.id, None)
+        if comp.enabled:
+            snap = self.compensation_snapshot(zone.id)
+            correction = float(snap.get("correction", 0.0))
+            self._room_objectives[zone.id] = room_objective_from_external_physical(
+                new_temp, correction
+            )
+            self.effective_targets[zone.id] = self._room_objectives[zone.id]
         self._fire(
             EVENT_MANUAL_OVERRIDE,
             {
@@ -639,6 +894,33 @@ class ThermoManager:
                     "(modalità auto/manuale, pin profilo rimossi)"
                 )
 
+        schema = int(raw.get("schema_version", 1))
+        if schema < 4:
+            for zone_id in self.zones:
+                self.room_compensation.setdefault(zone_id, RoomCompensationConfig())
+            if schema < 4:
+                _LOGGER.info(
+                    "Migrated HA Thermo storage to schema 4 (compensazione stanza)"
+                )
+
+    async def async_set_room_compensation(
+        self,
+        zone_id: str,
+        config: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Aggiorna compensazione stanza (sincronizzata dall'editor card)."""
+        if zone_id not in self.zones:
+            raise ValueError("unknown_zone")
+        current = self.room_compensation_config(zone_id)
+        merged = RoomCompensationConfig.from_dict({**current.to_dict(), **config})
+        self.room_compensation[zone_id] = merged
+        await self.async_persist_now()
+        self._refresh_state_listeners()
+        self._notify()
+        now = dt_util.now()
+        await self._apply_zone(self.zones[zone_id], now)
+        return merged.to_dict()
+
     async def async_ensure_zone_for_climate(self, entity_id: str) -> Zone:
         """Register a physical climate entity with HA Thermo on first use."""
         climate = str(entity_id or "").strip()
@@ -747,6 +1029,10 @@ class ThermoManager:
                     self.active_profiles[zone_id] = resolved
             else:
                 self._applied_mode.pop(zone_id, None)
+                zone = self.zones[zone_id]
+                objective = self._room_objective(zone, now)
+                if objective is not None:
+                    self._room_objectives[zone_id] = round(objective, 2)
         await self.async_persist_now()
         self._notify()
         for zone_id in zone_ids:
@@ -850,7 +1136,9 @@ class ThermoManager:
             zone = self.zones[zone_id]
             self.control_modes[zone_id] = CONTROL_MODE_MANUAL
             clamped = zone.clamp(temp)
-            await self._set_temperature(zone, clamped, now)
+            self._room_objectives[zone_id] = clamped
+            self.effective_targets[zone_id] = clamped
+            await self._apply_compensated_setpoint(zone, clamped, now, force=True)
         await self.async_persist_now()
         self._notify()
 
@@ -1182,6 +1470,10 @@ class ThermoManager:
             "bypass_remaining": self.bypass_remaining(zone.id),
             "override_active": self.is_override_active(zone.id),
             "enabled": self.is_zone_enabled(zone.id),
+            "room_compensation": self.room_compensation_config(zone.id).to_dict(),
+            "compensation": self.compensation_snapshot(zone.id),
+            "room_target": self.effective_targets.get(zone.id)
+            or self._room_objectives.get(zone.id),
             "next_change": _iso(self.next_change_for(zone.id)),
             "forecast": self.target_forecast(zone),
             "entity_ids": {

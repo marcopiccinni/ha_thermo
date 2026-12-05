@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.14
+
+- **Compensazione temperatura stanza** (opzionale, default disattiva): il setpoint inviato al `climate` fisico che comanda la caldaia/condizionatore è `obiettivo + (T_sensore_dispositivo − media_sensori_stanza)`, con media mobile, limite ±2 °C (configurabile), arrotondamento al passo del climate e nessuna riscrittura se il valore arrotondato non cambia.
+- **Editor card**: attivazione, elenco sensori, correzione massima, finestra media e intervallo aggiornamento; salvataggio in storage integrazione (schema 4) via WebSocket `thermostat/compensation/set` (il YAML della card resta allineato per portabilità).
+- **Card**: con compensazione attiva mostra obiettivo stanza, media stanza, correzione e setpoint inviato; **Impostata** resta la temperatura sul climate fisico.
+- **Modalità**: in **Manuale** lo slider imposta l’obiettivo stanza; modifica esterna sul dispositivo aggiorna l’obiettivo (correzione invariata). In **Automatico** un setpoint esterno passa ancora a Manuale; le scritture di HA Thermo non attivano l’override.
+- Test: `tests/test_room_compensation.py`, `tests/test_room_compensation_manager.py`.
+
 ## 0.4.13
 
 - Rimosso `manual_hold` e override temporaneo: in **Automatico**, un setpoint esterno passa subito a **Manuale** (valore conservato); si torna Automatico solo da utente/card.

@@ -354,3 +354,47 @@ def _parse_datetime(value: Any) -> datetime:
 def slugify(value: str, fallback: str = "profilo") -> str:
     """Return a stable identifier from a human name."""
     return _slug(value, fallback)
+
+
+@dataclass(slots=True)
+class RoomCompensationConfig:
+    """Compensazione stanza per un termostato (persistita nell'integrazione)."""
+
+    enabled: bool = False
+    sensors: list[str] = field(default_factory=list)
+    max_correction: float = 2.0
+    window_minutes: int = 20
+    update_interval_minutes: int = 5
+
+    def __post_init__(self) -> None:
+        self.sensors = [
+            str(s).strip()
+            for s in self.sensors
+            if str(s).strip().startswith("sensor.")
+        ]
+        self.max_correction = round(min(10.0, max(0.0, float(self.max_correction))), 2)
+        self.window_minutes = int(min(180, max(5, int(self.window_minutes))))
+        self.update_interval_minutes = int(
+            min(60, max(1, int(self.update_interval_minutes)))
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "sensors": list(self.sensors),
+            "max_correction": self.max_correction,
+            "window_minutes": self.window_minutes,
+            "update_interval_minutes": self.update_interval_minutes,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> RoomCompensationConfig:
+        if not isinstance(data, dict):
+            return cls()
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            sensors=list(data.get("sensors") or []),
+            max_correction=_float(data.get("max_correction"), 2.0),
+            window_minutes=int(data.get("window_minutes") or 20),
+            update_interval_minutes=int(data.get("update_interval_minutes") or 5),
+        )
