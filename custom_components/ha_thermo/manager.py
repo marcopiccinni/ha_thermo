@@ -450,6 +450,27 @@ class ThermoManager:
         """Stato compensazione esposto alla card (obiettivo, media, correzione)."""
         return dict(self._comp_state.get(zone_id) or {})
 
+    def _compensation_display(self, zone: Zone) -> dict[str, Any]:
+        """Snapshot stabile per UI: struttura fissa se compensazione attiva."""
+        cfg = self.room_compensation_config(zone.id)
+        if not cfg.enabled:
+            return {"active": False}
+        snap = self.compensation_snapshot(zone.id)
+        room_target = snap.get("room_target")
+        if room_target is None:
+            room_target = self.effective_targets.get(zone.id)
+        if room_target is None:
+            room_target = self._room_objectives.get(zone.id)
+        return {
+            "active": True,
+            "room_target": room_target,
+            "room_temperature": snap.get("room_temperature"),
+            "correction": snap.get("correction", 0.0),
+            "raw_delta": snap.get("raw_delta"),
+            "physical_setpoint": snap.get("physical_setpoint"),
+            "device_current": snap.get("device_current"),
+        }
+
     def _climate_current(self, zone: Zone) -> float | None:
         state = self.hass.states.get(zone.climate_entity)
         if state is None or state.state in {STATE_UNAVAILABLE, STATE_UNKNOWN, "off"}:
@@ -914,11 +935,20 @@ class ThermoManager:
         current = self.room_compensation_config(zone_id)
         merged = RoomCompensationConfig.from_dict({**current.to_dict(), **config})
         self.room_compensation[zone_id] = merged
+        if not merged.enabled:
+            self._comp_state.pop(zone_id, None)
+            self._comp_delta_samples.pop(zone_id, None)
+            self._last_comp_apply.pop(zone_id, None)
         await self.async_persist_now()
         self._refresh_state_listeners()
         self._notify()
         now = dt_util.now()
-        await self._apply_zone(self.zones[zone_id], now)
+        zone = self.zones[zone_id]
+        await self._apply_zone(zone, now)
+        if not merged.enabled:
+            objective = self._room_objective(zone, now)
+            if objective is not None:
+                await self._set_temperature(zone, zone.clamp(objective), now)
         return merged.to_dict()
 
     async def async_ensure_zone_for_climate(self, entity_id: str) -> Zone:
@@ -1471,7 +1501,7 @@ class ThermoManager:
             "override_active": self.is_override_active(zone.id),
             "enabled": self.is_zone_enabled(zone.id),
             "room_compensation": self.room_compensation_config(zone.id).to_dict(),
-            "compensation": self.compensation_snapshot(zone.id),
+            "compensation": self._compensation_display(zone),
             "room_target": self.effective_targets.get(zone.id)
             or self._room_objectives.get(zone.id),
             "next_change": _iso(self.next_change_for(zone.id)),

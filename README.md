@@ -80,7 +80,8 @@ setpoint_fisico = obiettivo + (T_attuale_climate − media_sensori_stanza)
 - **Obiettivo**: profilo orario in **Automatico**, valore slider in **Manuale**.
 - **Sensori stanza**: lista configurabile nell’editor della card; media dei valori validi (`unavailable` / `unknown` ignorati). Se nessun sensore valido → nessuna correzione (solo obiettivo).
 - **Anti-oscillazione**: correzione limitata (default ±2 °C), delta su **media mobile** (default 20 min), aggiornamento al massimo ogni 5 min se il setpoint arrotondato cambia; rispetto di `min_temp` / `max_temp` e `target_temp_step` (o 0,5 °C).
-- **Persistenza**: i parametri sono salvati per termostato nello storage dell’integrazione quando modifichi la sezione *Compensazione* nell’editor Lovelace; il WebSocket `ha_thermo/thermostat/compensation/set` applica la stessa configurazione al backend.
+- **Persistenza**: i parametri (incluso **attivo/disattivo**) sono salvati per termostato nello storage dell’integrazione quando modifichi la sezione *Compensazione* nell’editor Lovelace. La configurazione effettiva è sempre quella del **backend**; il YAML della card è allineato ma non può riattivare da solo la compensazione se l’hai disattivata in editor.
+- **Sensori stanza**: nell’editor usa il **selettore entità** (sensori temperatura), non testo libero.
 - **Modalità Manuale + compensazione**: lo slider è l’obiettivo stanza; un cambio sul pannello fisico aggiorna l’obiettivo (`obiettivo = setpoint_fisico − correzione` corrente), senza uscire dal Manuale.
 - **Automatico**: un setpoint esterno passa ancora a **Manuale**; le scritture generate da HA Thermo non contano come override.
 - **Disattivare**: nell’editor card, deseleziona *Attiva compensazione* (oppure svuota i sensori).

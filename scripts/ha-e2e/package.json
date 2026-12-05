@@ -1,0 +1,12 @@
+{
+  "name": "ha-thermo-e2e",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "playwright": "1.49.1"
+  },
+  "scripts": {
+    "e2e:ws": "node e2e_ws_compensation.mjs",
+    "e2e:ui": "node e2e_compensation.mjs"
+  }
+}

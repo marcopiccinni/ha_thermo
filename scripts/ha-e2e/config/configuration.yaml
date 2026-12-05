@@ -1,0 +1,98 @@
+default_config:
+
+homeassistant:
+  name: HA Thermo E2E
+  unit_system: metric
+  currency: EUR
+  country: IT
+
+logger:
+  default: warning
+
+template:
+  - sensor:
+      - name: Temperatura Sala Demo
+        unique_id: ha_thermo_demo_sala
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.demo_temp_sala') | float(20) }}"
+      - name: Temperatura Camera Demo
+        unique_id: ha_thermo_demo_camera
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.demo_temp_camera') | float(19) }}"
+      - name: Temperatura Studio Demo
+        unique_id: ha_thermo_demo_studio
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.demo_temp_studio') | float(21) }}"
+      - name: Sensore Climate Demo
+        unique_id: ha_thermo_demo_climate_probe
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.demo_climate_current') | float(21) }}"
+
+input_boolean:
+  demo_heater:
+    name: Demo heater
+
+input_number:
+  demo_setpoint:
+    name: Demo setpoint
+    min: 5
+    max: 30
+    step: 0.5
+    mode: box
+    initial: 20
+  demo_temp_sala:
+    name: Demo temp sala
+    min: 5
+    max: 35
+    step: 0.5
+    mode: box
+    initial: 18
+  demo_temp_camera:
+    name: Demo temp camera
+    min: 5
+    max: 35
+    step: 0.5
+    mode: box
+    initial: 19
+  demo_temp_studio:
+    name: Demo temp studio
+    min: 5
+    max: 35
+    step: 0.5
+    mode: box
+    initial: 21
+  demo_climate_current:
+    name: Demo lettura climate
+    min: 5
+    max: 35
+    step: 0.5
+    mode: box
+    initial: 21
+
+climate:
+  - platform: generic_thermostat
+    name: Termostato Demo HA Thermo
+    heater: input_boolean.demo_heater
+    target_sensor: sensor.sensore_climate_demo
+    min_temp: 5
+    max_temp: 30
+    ac_mode: false
+    target_temp: 20
+    cold_tolerance: 0.3
+    hot_tolerance: 0.3
+
+lovelace:
+  dashboards:
+    ha-thermo-e2e:
+      mode: yaml
+      title: HA Thermo E2E
+      filename: ui-lovelace.yaml
+  resources:
+    - url: /ha_thermo/ha-thermo-common.js?v=0.4.15
+      type: module
+    - url: /ha_thermo/ha-thermo-card.js?v=0.4.15
+      type: module

@@ -1,5 +1,5 @@
 export const DOMAIN = "ha_thermo";
-export const INTEGRATION_VERSION = "0.4.14";
+export const INTEGRATION_VERSION = "0.4.15";
 export const EVENT_TYPES = [
   `${DOMAIN}_profile_changed`,
   `${DOMAIN}_bypass_started`,
@@ -148,7 +148,7 @@ export const refreshEditorIntegration = async (hass, config, snapshot = {}) => {
 };
 
 /** Persist one weekday profile (integration storage) and return refreshed config. */
-/** Campi compensazione stanza nell'editor card (YAML + sync integrazione). */
+/** Payload WebSocket da campi editor/YAML card. */
 export const roomCompensationFromConfig = (config = {}) => ({
   enabled: config.room_compensation_enabled === true,
   sensors: parseRoomSensorList(config.room_sensors),
@@ -160,15 +160,72 @@ export const roomCompensationFromConfig = (config = {}) => ({
     config.room_compensation_interval != null ? Number(config.room_compensation_interval) : 5,
 });
 
-export const roomCompensationToCardConfig = (integration = {}, card = {}) => ({
-  room_compensation_enabled:
-    integration.enabled === true || card.room_compensation_enabled === true,
-  room_sensors: integration.sensors?.length ? integration.sensors : card.room_sensors || [],
-  room_compensation_max: integration.max_correction ?? card.room_compensation_max ?? 2,
-  room_compensation_window: integration.window_minutes ?? card.room_compensation_window ?? 20,
-  room_compensation_interval:
-    integration.update_interval_minutes ?? card.room_compensation_interval ?? 5,
-});
+/**
+ * Fonte di verità: integrazione (backend). Il YAML card è solo cache portabile.
+ * Non usare OR su `enabled`: impediva la disattivazione se il YAML restava a true.
+ */
+export const roomCompensationView = (integration = null, card = {}) => {
+  const fromBackend =
+    integration != null && typeof integration === "object" && "enabled" in integration;
+  if (fromBackend) {
+    return {
+      room_compensation_enabled: integration.enabled === true,
+      room_sensors: Array.isArray(integration.sensors) ? integration.sensors : [],
+      room_compensation_max: integration.max_correction ?? 2,
+      room_compensation_window: integration.window_minutes ?? 20,
+      room_compensation_interval: integration.update_interval_minutes ?? 5,
+      source: "integration",
+    };
+  }
+  return {
+    room_compensation_enabled: card.room_compensation_enabled === true,
+    room_sensors: parseRoomSensorList(card.room_sensors),
+    room_compensation_max: card.room_compensation_max ?? 2,
+    room_compensation_window: card.room_compensation_window ?? 20,
+    room_compensation_interval: card.room_compensation_interval ?? 5,
+    source: "card",
+  };
+};
+
+/** @deprecated usa roomCompensationView */
+export const roomCompensationToCardConfig = (integration = {}, card = {}) =>
+  roomCompensationView(
+    integration != null && Object.keys(integration).length ? integration : null,
+    card,
+  );
+
+export const cardCompensationEnabled = (zone, cardConfig = {}) =>
+  zone?.room_compensation != null && "enabled" in zone.room_compensation
+    ? zone.room_compensation.enabled === true
+    : cardConfig.room_compensation_enabled === true;
+
+/** Carica ha-entities-picker (editor Lovelace / frontend HA). */
+export async function ensureHaEntitiesPicker(timeoutMs = 10000) {
+  if (customElements.get("ha-entities-picker")) return true;
+  const paths = [
+    "/frontend_latest/components/entities/ha-entities-picker.js",
+    "/frontend/esm/components/entities/ha-entities-picker.js",
+  ];
+  for (const path of paths) {
+    try {
+      await import(/* webpackIgnore: true */ path);
+      break;
+    } catch (e) {
+      /* prova percorso successivo */
+    }
+  }
+  try {
+    await Promise.race([
+      customElements.whenDefined("ha-entities-picker"),
+      new Promise((_, reject) => {
+        setTimeout(() => reject(new Error("timeout")), timeoutMs);
+      }),
+    ]);
+    return customElements.get("ha-entities-picker") != null;
+  } catch (e) {
+    return false;
+  }
+}
 
 export const saveRoomCompensation = async (hass, climateEntity, payload) => {
   await callWS(hass, {

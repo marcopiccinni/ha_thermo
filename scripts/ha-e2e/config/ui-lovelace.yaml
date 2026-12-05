@@ -1,0 +1,9 @@
+title: HA Thermo E2E
+views:
+  - title: Test
+    path: test
+    cards:
+      - type: custom:ha-thermo-card
+        title: Demo
+        climate_entity: climate.termostato_demo_ha_thermo
+        show_graph: false

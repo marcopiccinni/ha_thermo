@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.15
+
+- **Fix compensazione non disattivabile**: l'editor non usa più `integrazione OR YAML` per `enabled`; la fonte di verità è il backend. Disattivando dall'editor si salva `enabled: false`, si aggiorna il YAML e si riscrivono subito l'obiettivo puro sul climate (stato compensazione azzerato).
+- **Fix flicker card**: pannello compensazione visibile in modo stabile quando `room_compensation.enabled` è true (altezza minima, valori `--` finché non arrivano dati); aggiornamento incrementale del pannello su `state_changed` senza dipendere da snapshot intermittenti.
+- **Editor sensori**: selettore entità `ha-entities-picker` (domain `sensor`, `device_class` temperatura) al posto della textarea; caricamento lazy del componente frontend HA.
+
 ## 0.4.14
 
 - **Compensazione temperatura stanza** (opzionale, default disattiva): il setpoint inviato al `climate` fisico che comanda la caldaia/condizionatore è `obiettivo + (T_sensore_dispositivo − media_sensori_stanza)`, con media mobile, limite ±2 °C (configurabile), arrotondamento al passo del climate e nessuna riscrittura se il valore arrotondato non cambia.

@@ -1,0 +1,10 @@
+node_modules/
+config/.storage/
+config/.HA_VERSION
+config/home-assistant_v2.db*
+config/deps/
+config/custom_components/
+config/blueprints/
+config/*.log*
+config/.ha_run.lock
+.ha_refresh_token

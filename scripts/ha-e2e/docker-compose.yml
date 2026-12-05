@@ -1,0 +1,12 @@
+services:
+  homeassistant:
+    image: homeassistant/home-assistant:stable
+    container_name: ha_thermo_e2e
+    privileged: true
+    network_mode: host
+    volumes:
+      - ./config:/config
+      - ../../custom_components/ha_thermo:/config/custom_components/ha_thermo:ro
+    environment:
+      - TZ=Europe/Rome
+    restart: "no"

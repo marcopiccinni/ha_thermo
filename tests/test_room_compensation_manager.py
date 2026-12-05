@@ -118,6 +118,25 @@ async def test_manual_compensation_slider_sets_room_objective(
 
 
 @pytest.mark.asyncio
+async def test_disable_compensation_persists_and_clears_state(
+    manager: ThermoManager,
+) -> None:
+    manager._set_temperature = AsyncMock()
+    await manager.async_set_room_compensation(
+        "z1",
+        {
+            "enabled": False,
+            "sensors": [],
+        },
+    )
+    assert manager.room_compensation_config("z1").enabled is False
+    assert "z1" not in manager._comp_state
+    stored = await manager._store.async_load()
+    assert stored is not None
+    assert stored["room_compensation"]["z1"]["enabled"] is False
+
+
+@pytest.mark.asyncio
 async def test_external_in_manual_updates_room_objective_not_mode(
     manager: ThermoManager, hass: HomeAssistant
 ) -> None:
